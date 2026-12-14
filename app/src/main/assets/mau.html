@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#050816;color:#fff;font-family:sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#t{position:fixed;left:0;right:0;top:26vh;text-align:center}
+#d{font-size:22px;font-weight:600}#a{margin-top:8px;color:#f4d9a0}
+</style>
+<canvas id="c"></canvas>
+<div id="t"><div id="d"></div><div id="a"></div></div>
+<script>
+// App truyền lịch vào window.lich rồi phát sự kiện 'lich'.
+addEventListener('lich', () => {
+  const l = window.lich;
+  d.textContent = `Ngày ${l.ngay} tháng ${l.thang}`;
+  a.textContent = `Âm lịch ${l.ngayAm}/${l.thangAm} · ${l.canChiNgay}`;
+});
+const c = document.getElementById('c'), g = c.getContext('2d');
+let w, h;
+function size(){ w = c.width = innerWidth; h = c.height = innerHeight; }
+size(); addEventListener('resize', size);
+const dots = Array.from({length: 70}, () => ({x: Math.random(), y: Math.random(), vx: (Math.random()-.5)*.0006, vy: (Math.random()-.5)*.0006}));
+(function frame(){
+  g.clearRect(0,0,w,h);
+  dots.forEach((p,i) => {
+    p.x = (p.x + p.vx + 1) % 1; p.y = (p.y + p.vy + 1) % 1;
+    g.fillStyle = '#8ab4ff'; g.beginPath(); g.arc(p.x*w, p.y*h, 2, 0, 7); g.fill();
+    for (const q of dots.slice(i+1)) {
+      const dist = Math.hypot((p.x-q.x)*w, (p.y-q.y)*h);
+      if (dist < 80) { g.strokeStyle = `rgba(138,180,255,${1-dist/80})`; g.beginPath(); g.moveTo(p.x*w,p.y*h); g.lineTo(q.x*w,q.y*h); g.stroke(); }
+    }
+  });
+  requestAnimationFrame(frame);
+})();
+</script>
+</html>

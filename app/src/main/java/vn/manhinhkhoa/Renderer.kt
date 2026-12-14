@@ -25,11 +25,18 @@ data class Options(
     val notes: List<String> = emptyList(),
     val events: List<String> = emptyList(),
     val photo: Bitmap? = null,
-    val previewClock: String? = null
+    val previewClock: String? = null,
+    /** Bố cục tự do: chỉ vẽ tranh nền rồi đặt các khối theo vị trí người dùng chọn. */
+    val custom: Boolean = false,
+    val widgets: List<Widget> = DEFAULT_WIDGETS,
+    val clockStyle: Int = 0,
+    /** Chỉ hình nền động và xem trước mới vẽ đồng hồ, ảnh tĩnh sẽ đứng giờ. */
+    val liveClock: Boolean = false,
+    val weather: Weather? = null
 )
 
 /** Vẽ một mẫu lên khung thiết kế rộng 390 đơn vị. */
-class Renderer(private val c: Canvas, private val h: Float, private val o: Options, private val now: Calendar) {
+class Renderer(private val c: Canvas, private val h: Float, private val o: Options, private val now: Calendar, private val time: Float = 7.3f) {
     private val w = 390f
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = now.get(Calendar.DAY_OF_MONTH)
@@ -38,6 +45,9 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
     private val lunar = Lunar.of(d, m, y)
     private val weekday = arrayOf("Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy")[now.get(Calendar.DAY_OF_WEEK) - 1]
     private var top = if (o.reserveClock) 190f else 90f
+
+    /** Khung của từng khối đã vẽ, dùng để kéo thả. */
+    val bounds = LinkedHashMap<String, RectF>()
 
     private fun col(v: Long) = v.toInt()
 
@@ -78,6 +88,7 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
     /** Ngày dương và ngày âm ở phần trên, trả về vị trí ngay dưới. */
     private fun header(color: Long, sub: Long): Float {
         var yy = top + 20
+        if (o.custom) return yy
         if (o.solar) { text(solarLine(), w / 2, yy, 20f, col(color), true); yy += 30 }
         if (o.lunar) { text(lunarLine(), w / 2, yy, 16f, accent(sub)); yy += 28 }
         return yy
@@ -103,6 +114,7 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
 
     /** Thẻ ghi chú đặt từ toạ độ yy, chừa phần cuối cho cảm biến vân tay. */
     private fun noteCard(yy: Float, back: Long, color: Long) {
+        if (o.custom) return
         val lines = agenda()
         if (lines.isEmpty()) return
         val step = 24f * o.textScale
@@ -145,20 +157,241 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
         c.restore()
     }
 
+    /** Nền của mẫu động: ảnh của người dùng nếu có, không thì chuyển màu. */
+    private fun sky(a: Long, b: Long) {
+        if (o.photo == null) vertical(a, b) else {
+            photo(RectF(0f, 0f, w, h))
+            fill((o.dim * 255 / 100) shl 24)
+            c.drawRect(0f, 0f, w, h, p)
+        }
+    }
+
+    /** Hạt chuyển động lặp lại theo chiều dọc; speed âm là bay lên. */
+    private fun particles(n: Int, seed: Long, speed: Float, sway: Float, draw: (Float, Float, Float, Int) -> Unit) {
+        val r = Random(seed)
+        val span = h + 120
+        repeat(n) { i ->
+            val x0 = r.nextFloat() * w
+            val y0 = r.nextFloat() * span
+            val k = 0.5f + r.nextFloat()
+            val y = ((y0 + time * speed * k) % span + span) % span - 60
+            val x = x0 + sway * Math.sin((time * k + i).toDouble()).toFloat()
+            draw(x, y, k, i)
+        }
+    }
+
+    private fun live(id: String) {
+        var dark = true
+        when (id) {
+            "d_bongbong" -> {
+                sky(0xFF06183D, 0xFF0B4F8A)
+                val colors = listOf(0xFF9BE7FF to 0xFF1565C0, 0xFFB3F5FF to 0xFF00838F, 0xFFD9C8FF to 0xFF5E35B1, 0xFFFFD1E3 to 0xFFC2185B)
+                particles(14, 4, -28f, 16f) { x, y, k, i -> ball(x, y, 14 + k * 26, colors[i % 4].first, colors[i % 4].second) }
+            }
+            "d_saobang" -> {
+                sky(0xFF050816, 0xFF1B1F4A)
+                val r = Random(9)
+                repeat(140) { i ->
+                    val a = 0.35 + 0.65 * Math.abs(Math.sin(time * (0.5 + r.nextFloat()) + i))
+                    circle(r.nextFloat() * w, r.nextFloat() * h, 0.6f + r.nextFloat() * 1.4f, ((a * 255).toLong() shl 24) or 0xFFFFFF)
+                }
+                for (i in 0..1) {
+                    val phase = (time + i * 2.4f) % 4.8f
+                    if (phase < 1.1f) {
+                        val x = 420f - phase * 330 - i * 60
+                        val y = 70f + i * 260 + phase * 210
+                        for (j in 0 until 22) circle(x + j * 4.2f, y - j * 2.7f, 3f - j * 0.12f, ((255 - j * 11L) shl 24) or 0xFFFFFF)
+                    }
+                }
+            }
+            "d_tuyet" -> {
+                sky(0xFF1E3A5F, 0xFF6C8EAD)
+                particles(130, 12, 45f, 14f) { x, y, k, _ -> circle(x, y, 1f + k * 2.2f, 0xDDFFFFFF) }
+            }
+            "d_mua" -> {
+                sky(0xFF0D1520, 0xFF2B3A4A)
+                particles(150, 5, 520f, 0f) { x, y, k, _ -> box(x, y, x + 1.4f, y + 10 + k * 14, 1f, 0x88B8D8F0) }
+            }
+            "d_hoadao" -> {
+                sky(0xFFFDEBF1, 0xFFF6C9D8)
+                dark = false
+                particles(45, 8, 40f, 30f) { x, y, k, i ->
+                    c.save()
+                    c.translate(x, y)
+                    c.rotate(time * 60 * k + i * 37)
+                    fill(if (i % 2 == 0) 0xFFEC6F9B else 0xFFF59BBB)
+                    c.drawOval(RectF(-4f - k * 4, -3f - k * 2, 4f + k * 4, 3f + k * 2), p)
+                    c.restore()
+                }
+            }
+            "d_domdom" -> {
+                sky(0xFF07140F, 0xFF12382A)
+                particles(38, 15, -9f, 38f) { x, y, k, i ->
+                    val pulse = (0.5 + 0.5 * Math.sin(time * 2.0 * k + i)).toFloat()
+                    glow(x, y, 8 + 10 * pulse, 0x99E6FF70)
+                    circle(x, y, 1.8f, 0xFFF4FFB0)
+                }
+            }
+            "d_phaohoa" -> {
+                sky(0xFF05030F, 0xFF241238)
+                val colors = listOf(0xFFD36B, 0xFF6B8B, 0x6BE4FF, 0xB58CFF, 0x8CFF9E)
+                for (i in 0 until 4) {
+                    val clock = time + i * 0.7f
+                    val age = clock % 2.8f
+                    val r = Random((clock / 2.8f).toLong() * 31 + i)
+                    val x = 60f + r.nextFloat() * 270
+                    val y = 110f + r.nextFloat() * (h * 0.55f)
+                    val color = colors[r.nextInt(colors.size)].toLong()
+                    val alpha = (255 * (1 - age / 2.8f)).toLong() shl 24
+                    val radius = 90f * (1 - Math.exp(-age * 2.2).toFloat())
+                    for (j in 0 until 36) {
+                        val a = j * Math.PI / 18
+                        val reach = radius * if (j % 2 == 0) 1f else 0.62f
+                        circle(x + (reach * Math.cos(a)).toFloat(), y + (reach * Math.sin(a)).toFloat() + age * age * 8, 2.4f, alpha or color)
+                    }
+                }
+            }
+            "d_song" -> {
+                sky(0xFFBFE3EE, 0xFF8CCBE0)
+                dark = false
+                listOf(0xCC6FB8CF, 0xCC3A8EAB, 0xFF1D6280).forEachIndexed { i, color ->
+                    val t = h - 300 + i * 90
+                    path(color) {
+                        moveTo(0f, h)
+                        var x = 0f
+                        while (x <= 400f) {
+                            lineTo(x, t + 26 * Math.sin(x / 62.0 + time * (1.2 + i * 0.4) + i).toFloat())
+                            x += 8
+                        }
+                        lineTo(w, h)
+                        close()
+                    }
+                }
+            }
+        }
+        noteCard(header(if (dark) 0xFFFFFFFF else 0xFF2D1E36, if (dark) 0xFFF4D9A0 else 0xFF6A2C55) + 14,
+            if (dark) 0x80000000 else 0xD9FFFFFF, if (dark) 0xFFFFFFFF else 0xFF2D1E36)
+    }
+
+    private fun plate(width: Float, height: Float) = box(-width / 2, 0f, width / 2, height, 22f, 0x8C000000)
+
+    private fun widget(it: Widget) {
+        val white = col(0xFFFFFFFF)
+        val soft = accent(0xFFF4D9A0)
+        c.save()
+        c.translate(it.x, it.y * h)
+        c.scale(it.size / 100f, it.size / 100f)
+        var width = 320f
+        var height = 0f
+        when (it.id) {
+            "clock" -> if (o.liveClock) {
+                val hh = "%02d".format(now.get(Calendar.HOUR_OF_DAY))
+                val mm = "%02d".format(now.get(Calendar.MINUTE))
+                when (o.clockStyle) {
+                    1 -> {
+                        width = 160f; height = 200f
+                        plate(width, height)
+                        text(hh, 0f, 90f, 88f, white, true, scaled = false)
+                        text(mm, 0f, 180f, 88f, soft, true, scaled = false)
+                    }
+                    2 -> {
+                        width = 180f; height = 180f
+                        circle(0f, 90f, 90f, 0x8C000000)
+                        for (i in 0 until 12) {
+                            val a = i * Math.PI / 6
+                            circle((76 * Math.sin(a)).toFloat(), 90 - (76 * Math.cos(a)).toFloat(), if (i % 3 == 0) 4f else 2f, 0xFFFFFFFF)
+                        }
+                        val minute = now.get(Calendar.MINUTE)
+                        hand((now.get(Calendar.HOUR) + minute / 60.0) * Math.PI / 6, 42f, 7f, white)
+                        hand(minute * Math.PI / 30, 66f, 4f, soft)
+                        circle(0f, 90f, 6f, 0xFFFFFFFF)
+                    }
+                    else -> {
+                        width = 260f; height = 100f
+                        plate(width, height)
+                        text("$hh:$mm", 0f, 77f, 76f, white, maxWidth = 240f, scaled = false)
+                    }
+                }
+            }
+            "date" -> {
+                val lines = ArrayList<Pair<String, Int>>()
+                if (o.solar) lines.add(solarLine() to white)
+                if (o.lunar) lines.add(lunarLine() to soft)
+                holidayToday()?.let { name -> if (o.holidays) lines.add("★ $name" to white) }
+                if (lines.isNotEmpty()) {
+                    height = 18f + lines.size * 28f
+                    plate(width, height)
+                    lines.forEachIndexed { i, (line, color) -> text(line, 0f, 32f + i * 28f, if (i == 0) 19f else 16f, color, i == 0, maxWidth = 296f) }
+                }
+            }
+            "month" -> {
+                height = 250f
+                plate(width, height)
+                text("Tháng $m, $y", 0f, 28f, 16f, white, true)
+                listOf("T2", "T3", "T4", "T5", "T6", "T7", "CN").forEachIndexed { i, s -> text(s, -129f + i * 43, 52f, 11f, soft, true, scaled = false) }
+                val first = now.clone() as Calendar
+                first.set(Calendar.DAY_OF_MONTH, 1)
+                val skip = (first.get(Calendar.DAY_OF_WEEK) + 5) % 7
+                val days = now.getActualMaximum(Calendar.DAY_OF_MONTH)
+                val rh = 186f / ((skip + days + 6) / 7)
+                for (i in 1..days) {
+                    val x = -129f + ((skip + i - 1) % 7) * 43
+                    val t = 60f + ((skip + i - 1) / 7) * rh
+                    val l = Lunar.of(i, m, y)
+                    if (i == d) box(x - 18, t, x + 18, t + rh - 1, 8f, 0xFFB3261E)
+                    text(i.toString(), x, t + 14, 13f, white, true, scaled = false)
+                    text(if (l.day == 1 || i == 1) "${l.day}/${l.month}" else l.day.toString(), x, t + 26, 9f, soft, scaled = false)
+                }
+            }
+            "weather" -> {
+                height = 104f
+                plate(width, height)
+                val t = o.weather
+                if (t == null) text("Chưa có dữ liệu thời tiết", 0f, 58f, 15f, white)
+                else {
+                    text("${t.temp}°", -96f, 66f, 48f, white, true, maxWidth = 110f)
+                    text("${t.city} · ${t.text}", -30f, 36f, 16f, white, true, Paint.Align.LEFT, 176f)
+                    text("${t.low}° – ${t.high}° · Mưa ${t.rain}%", -30f, 62f, 14f, soft, align = Paint.Align.LEFT, maxWidth = 176f)
+                    text("Cập nhật ${t.updated}", -30f, 86f, 11f, white, align = Paint.Align.LEFT, maxWidth = 176f)
+                }
+            }
+            "note" -> {
+                val lines = agenda().filter { line -> !line.startsWith("★") }.take(5)
+                if (lines.isNotEmpty()) {
+                    val step = 24f * o.textScale
+                    height = lines.size * step + 22
+                    plate(width, height)
+                    lines.forEachIndexed { i, line -> text(line, -140f, 16 + step * i + step * 0.55f, 15f, white, align = Paint.Align.LEFT, maxWidth = 280f) }
+                }
+            }
+        }
+        c.restore()
+        if (height > 0f) {
+            val s = it.size / 100f
+            bounds[it.id] = RectF(it.x - width * s / 2, it.y * h, it.x + width * s / 2, it.y * h + height * s)
+        }
+    }
+
+    private fun hand(angle: Double, length: Float, thickness: Float, color: Int) {
+        fill(color); p.style = Paint.Style.STROKE; p.strokeWidth = thickness; p.strokeCap = Paint.Cap.ROUND
+        c.drawPath(Path().apply { moveTo(0f, 90f); lineTo((length * Math.sin(angle)).toFloat(), 90 - (length * Math.cos(angle)).toFloat()) }, p)
+    }
+
     fun draw(id: String) {
         // Ảnh riêng của người dùng thay cho tranh nền; mẫu Khung ảnh đặt ảnh vào khung.
-        if (o.photo != null && id != "khunganh") {
+        if (o.photo != null && id != "khunganh" && !id.startsWith("d_")) {
             photo(RectF(0f, 0f, w, h))
             fill((o.dim * 255 / 100) shl 24)
             c.drawRect(0f, 0f, w, h, p)
             noteCard(header(0xFFFFFFFF, 0xFFF4D9A0) + 16, 0x99000000, 0xFFFFFFFF)
-        } else scene(id)
+        } else if (id.startsWith("d_")) live(id) else scene(id)
+        if (o.custom) o.widgets.filter { it.on }.forEach { widget(it) }
         o.previewClock?.let { text(it, w / 2, 150f, 80f, clockColor(id), scaled = false) }
     }
 
     private fun clockColor(id: String): Int {
-        val light = listOf("ghichu", "khunganh", "hoamai", "songbien", "ruong", "rungthong", "hoasen", "bongkeo")
-        return col(if (o.photo == null && id in light) 0xFF1D2433 else 0xFFFFFFFF)
+        val light = listOf("ghichu", "khunganh", "hoamai", "songbien", "ruong", "rungthong", "hoasen", "bongkeo", "d_hoadao", "d_song")
+        return col(if ((o.photo == null || id == "khunganh") && id in light) 0xFF1D2433 else 0xFFFFFFFF)
     }
 
     private fun scene(id: String) {
@@ -175,6 +408,7 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
             "lichthang" -> {
                 bg(0xFF173F35)
                 var yy = header(0xFFFFFFFF, 0xFFCFE6DC)
+                if (!o.custom) {
                 box(20f, yy, w - 20, yy + 300, 24f, 0xFFFFFFFF)
                 text("Tháng $m, $y", w / 2, yy + 32, 17f, col(0xFF15241F), true)
                 listOf("T2", "T3", "T4", "T5", "T6", "T7", "CN").forEachIndexed { i, s -> text(s, 52f + i * 48, yy + 60, 12f, col(0xFF4A5C55), true) }
@@ -195,7 +429,8 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                 }
                 yy += 316
                 noteCard(yy, 0xFF0E2B23, 0xFFFFFFFF)
-            }
+                }
+                            }
             "ghichu" -> {
                 bg(0xFFF3EFE6)
                 val yy = header(0xFF1D2433, 0xFFB3261E)
@@ -204,6 +439,7 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
             "lichbloc" -> {
                 bg(0xFF7C1F1C)
                 val t = top
+                if (!o.custom) {
                 box(30f, t, w - 30, t + 340, 18f, 0xFFFFFAF0)
                 box(30f, t, w - 30, t + 24, 10f, 0xFFE0B354)
                 text("THÁNG $m · $y", w / 2, t + 56, 16f, col(0xFF2A1A12), true)
@@ -215,7 +451,8 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                     text("Năm ${Lunar.canChiYear(lunar.year)}", w / 2, t + 328, 14f, col(0xFF2A1A12))
                 }
                 noteCard(t + 356, 0x66000000, 0xFFFFFFFF)
-            }
+                }
+                            }
             "trangdem" -> {
                 bg(0xFF000000)
                 val yy = header(0xFFFFFFFF, 0xFFF1EAD2)
@@ -237,6 +474,7 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
             "demtet" -> {
                 bg(0xFFB3201C)
                 val yy = header(0xFFFFF4D6, 0xFFFFD36B)
+                if (!o.custom) {
                 val today = Lunar.jdn(d, m, y)
                 var left = 0
                 val k = now.clone() as Calendar
@@ -254,7 +492,8 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                     text("ngày nữa đến Tết $name", w / 2, yy + 235, 20f, col(0xFFFFF4D6), true)
                 }
                 noteCard(yy + 265, 0x66000000, 0xFFFFF4D6)
-            }
+                }
+                            }
             "khunganh" -> {
                 bg(0xFFE9E4DA)
                 val t = top
@@ -264,8 +503,10 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                     c.drawRect(frame, fill(0xFFCFC8BA))
                     text("Ảnh của bạn", w / 2, t + 195, 16f, col(0xFF26221C))
                 }
+                if (!o.custom) {
                 if (o.solar) text(solarLine(), w / 2, t + 402, 19f, col(0xFF26221C), true)
                 if (o.lunar) text(lunarLine(), w / 2, t + 430, 14f, accent(0xFF5F574A))
+                }
                 noteCard(t + 466, 0xFFFFFFFF, 0xFF26221C)
             }
             "hoamai" -> {
@@ -290,6 +531,7 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
             "tiendo" -> {
                 bg(0xFF161C27)
                 val yy = header(0xFFE8ECF2, 0xFFFFB293)
+                if (!o.custom) {
                 val total = now.getActualMaximum(Calendar.DAY_OF_YEAR)
                 val today = now.get(Calendar.DAY_OF_YEAR)
                 for (i in 0 until total) circle(43f + (i % 19) * 17, yy + 10 + (i / 19) * 17, 5.5f,
@@ -298,10 +540,12 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                 text("$y đã qua ${today * 100 / total}%", w / 2, after + 30, 22f, col(0xFFE8ECF2), true)
                 text("Còn ${total - today} ngày nữa là sang năm mới", w / 2, after + 56, 15f, col(0xFFFFB293))
                 noteCard(after + 72, 0xFF222B3B, 0xFFE8ECF2)
-            }
+                }
+                            }
             "hoangdao" -> {
                 bg(0xFF1B1533)
                 val yy = header(0xFFFFFFFF, 0xFFF0CD72)
+                if (!o.custom) {
                 text("Giờ hoàng đạo", w / 2, yy + 24, 22f, col(0xFFF0CD72), true)
                 Lunar.goodHours(d, m, y).forEachIndexed { i, (chi, time) ->
                     val x = if (i % 2 == 0) 28f else 201f
@@ -311,7 +555,8 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                     text(time, x + 80, t + 56, 14f, col(0xFFFFFFFF))
                 }
                 noteCard(yy + 296, 0xFF2C2350, 0xFFFFFFFF)
-            }
+                }
+                            }
             "songbien" -> {
                 bg(0xFFBFE3EE)
                 val yy = header(0xFF0F2F3D, 0xFF0F2F3D)
@@ -394,14 +639,17 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                 glow(330f, 120f, 240f, 0xCC00B8D4)
                 glow(40f, h - 180, 280f, 0xCCFF9100)
                 val yy = top
+                if (!o.custom) {
                 text(d.toString(), 36f, yy + 140, 150f, col(0xFFFFFFFF), true, Paint.Align.LEFT)
                 text("$weekday · tháng $m", 40f, yy + 180, 22f, col(0xFFFFFFFF), true, Paint.Align.LEFT)
                 if (o.lunar) text(lunarLine(), 40f, yy + 212, 16f, accent(0xFFFFFFFF), align = Paint.Align.LEFT)
                 noteCard(yy + 240, 0x40000000, 0xFFFFFFFF)
-            }
+                }
+                            }
             "bento" -> {
                 bg(0xFF0F1115)
                 val t = top
+                if (!o.custom) {
                 box(24f, t, 190f, t + 180, 28f, 0xFFD7FF4F)
                 text(weekday, 107f, t + 34, 16f, col(0xFF15180C), true, maxWidth = 150f)
                 text(d.toString(), 107f, t + 132, 90f, col(0xFF15180C), true)
@@ -413,7 +661,8 @@ class Renderer(private val c: Canvas, private val h: Float, private val o: Optio
                 box(24f, t + 190, 366f, t + 250, 22f, 0xFF1C2029)
                 text("Ngày ${Lunar.canChiDay(d, m, y)} · Năm ${Lunar.canChiYear(lunar.year)}", 195f, t + 227, 15f, accent(0xFFE8ECF2), maxWidth = 310f)
                 noteCard(t + 260, 0xFF1C2029, 0xFFE8ECF2)
-            }
+                }
+                            }
             "bongbong" -> {
                 vertical(0xFF06183D, 0xFF0B4F8A)
                 ball(355f, 48f, 28f, 0xFF9BE7FF, 0xFF1565C0)

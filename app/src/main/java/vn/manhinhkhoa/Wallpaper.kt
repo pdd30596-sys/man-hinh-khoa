@@ -1,9 +1,11 @@
 package vn.manhinhkhoa
 
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.WallpaperManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -44,6 +46,15 @@ object Wallpaper {
         }
     }
 
+    /** Mở màn hình hệ thống để người dùng xác nhận hình nền động. */
+    fun startLive(activity: Activity, service: Class<*>) {
+        // Gỡ ảnh khóa riêng để hình nền động hiện được ở màn hình khóa.
+        try { WallpaperManager.getInstance(activity).clear(WallpaperManager.FLAG_LOCK) } catch (e: Exception) {}
+        Store(activity).applied = false
+        activity.startActivity(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+            .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(activity, service)))
+    }
+
     /** Hẹn làm mới sau 0 giờ. Android có thể trễ vài phút để tiết kiệm pin. */
     fun schedule(ctx: Context) {
         val intent = PendingIntent.getBroadcast(ctx, 1, Intent(ctx, RefreshReceiver::class.java),
@@ -66,10 +77,12 @@ class RefreshReceiver : BroadcastReceiver() {
         val result = goAsync()
         Thread {
             try {
+                WeatherService.refresh(app)
                 val today = Calendar.getInstance().get(Calendar.DAY_OF_YEAR)
                 if (store.flag("rotate", false) && store.number("rotatedOn", -1) != today) {
-                    val i = TEMPLATES.indexOfFirst { it.id == store.template }
-                    store.template = TEMPLATES[(i + 1) % TEMPLATES.size].id
+                    val still = TEMPLATES.filter { !it.id.startsWith("d_") }
+                    val i = still.indexOfFirst { it.id == store.template }
+                    store.template = still[(i + 1) % still.size].id
                     store.setNumber("rotatedOn", today)
                 }
                 Wallpaper.apply(app)

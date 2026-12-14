@@ -39,6 +39,24 @@ class Store(private val ctx: Context) {
     fun number(key: String, default: Int) = prefs.getInt(key, default)
     fun setNumber(key: String, v: Int) = prefs.edit().putInt(key, v).apply()
 
+    var custom: Boolean
+        get() = flag("custom", false)
+        set(v) = setFlag("custom", v)
+
+    fun widgets(): List<Widget> = DEFAULT_WIDGETS.map {
+        Widget(it.id, flag("w_${it.id}_on", it.on), prefs.getFloat("w_${it.id}_x", it.x),
+            prefs.getFloat("w_${it.id}_y", it.y), number("w_${it.id}_size", it.size))
+    }
+
+    fun save(w: Widget) = prefs.edit().putBoolean("w_${w.id}_on", w.on).putFloat("w_${w.id}_x", w.x)
+        .putFloat("w_${w.id}_y", w.y).putInt("w_${w.id}_size", w.size).apply()
+
+    fun resetWidgets() = DEFAULT_WIDGETS.forEach { save(it) }
+
+    /** Đồng hồ và thời tiết phải vẽ lại liên tục nên cần hình nền động. */
+    fun needsLive(id: String) = id.startsWith("d_") ||
+        (custom && widgets().any { it.on && (it.id == "clock" || it.id == "weather") })
+
     val hasPhoto get() = photoFile.exists()
     fun removePhoto() { photoFile.delete() }
     fun savePhoto(uri: Uri) {
@@ -77,7 +95,7 @@ class Store(private val ctx: Context) {
         return out
     }
 
-    fun options(previewClock: String? = null) = Options(
+    fun options(previewClock: String? = null, live: Boolean = false) = Options(
         solar = flag("solar", true),
         lunar = flag("lunar", true),
         note = flag("note", true),
@@ -89,6 +107,11 @@ class Store(private val ctx: Context) {
         notes = notes,
         events = todayEvents(),
         photo = loadPhoto(),
-        previewClock = previewClock
+        previewClock = previewClock,
+        custom = custom,
+        widgets = widgets(),
+        clockStyle = number("clockStyle", 0),
+        liveClock = live || previewClock != null,
+        weather = WeatherService.cached(ctx)
     )
 }

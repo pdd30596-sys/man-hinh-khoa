@@ -8,7 +8,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
+import android.graphics.Canvas
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -31,6 +34,7 @@ private const val GREY = 0xFF4B5268.toInt()
 private const val PAGE = 0xFFF6F7FB.toInt()
 private const val PICK_PHOTO = 1
 private const val ASK_CALENDAR = 2
+private const val PICK_HTML = 3
 
 class MainActivity : Activity() {
     private lateinit var store: Store
@@ -46,6 +50,7 @@ class MainActivity : Activity() {
         if (savedInstanceState == null) receiveShared(intent)
         Wallpaper.schedule(this)
         show(screen)
+        loadWeather()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -85,6 +90,13 @@ class MainActivity : Activity() {
     /** Cập nhật hình nền đang dùng sau khi đổi ghi chú hoặc cài đặt. */
     private fun refresh() {
         if (store.applied) Wallpaper.apply(this)
+    }
+
+    private fun loadWeather() {
+        Thread {
+            WeatherService.refresh(applicationContext)
+            runOnUiThread { if (!isDestroyed && screen == "layout") show(screen) }
+        }.start()
     }
 
     private fun round(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
@@ -144,11 +156,41 @@ class MainActivity : Activity() {
 
     private fun apply() {
         store.template = preview
+        if (store.needsLive(preview)) {
+            startLive(CanvasWallpaper::class.java)
+            return
+        }
         toast(if (Wallpaper.apply(this)) "Đã đặt làm hình nền khóa" else "Không đặt được hình nền")
         show(screen)
     }
 
+    private fun startLive(service: Class<*>) {
+        try {
+            Wallpaper.startLive(this, service)
+            toast("Chọn \"Màn hình chính và màn hình khóa\" nếu máy hỏi")
+        } catch (e: Exception) {
+            toast("Máy không mở được màn hình hình nền động")
+        }
+    }
+
+    /** Ảnh xem trước chuyển động cho mẫu động. */
+    private fun animated(id: String): View {
+        val options = store.options(now())
+        return object : View(this) {
+            override fun onDraw(canvas: Canvas) {
+                val scale = width / 390f
+                canvas.scale(scale, scale)
+                val seconds = (SystemClock.uptimeMillis() % 3_600_000L) / 1000f
+                Renderer(canvas, height / scale, options, Calendar.getInstance(), seconds).draw(id)
+                postInvalidateDelayed(33)
+            }
+        }
+    }
+
+    private var scroller: ScrollView? = null
+
     private fun show(name: String) {
+        val keep = if (name == screen) scroller?.scrollY ?: 0 else 0
         screen = name
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(16), dp(20), dp(24)) }
         when (name) {
@@ -158,9 +200,14 @@ class MainActivity : Activity() {
             "edit" -> edit(body)
             "notes" -> notes(body)
             "settings" -> settings(body)
+            "html" -> html(body)
+            "layout" -> layout(body)
         }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(PAGE) }
-        root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        val scroll = ScrollView(this).apply { addView(body) }
+        scroller = scroll
+        scroll.post { scroll.scrollTo(0, keep) }
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val nav = LinearLayout(this).apply { setBackgroundColor(Color.WHITE); setPadding(dp(8), dp(6), dp(8), dp(6)) }
         listOf("home" to "Trang chủ", "templates" to "Mẫu", "notes" to "Ghi chú", "settings" to "Cài đặt").forEach { (key, title) ->
             val selected = key == name
@@ -188,11 +235,13 @@ class MainActivity : Activity() {
         body.add(label((if (store.applied) "Đang dùng: " else "Đang chọn: ") + name, 14f, INK, true).apply { gravity = Gravity.CENTER })
         body.add(button("Đặt làm hình nền khóa", true) { preview = store.template; apply() })
         body.add(button("Tùy biến") { show("edit") })
+        body.add(button("Sắp xếp lịch, đồng hồ, thời tiết") { show("layout") })
         body.add(button("Đổi mẫu khác") { show("templates") })
     }
 
     private fun templates(body: LinearLayout) {
         body.add(label("Chọn mẫu", 24f, INK, true))
+        body.add(button("Hình nền HTML động") { show("html") })
         val chips = LinearLayout(this)
         CATEGORIES.forEachIndexed { i, title ->
             chips.addView(button(title, i == category) { category = i; show("templates") }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
@@ -226,14 +275,17 @@ class MainActivity : Activity() {
         }
         body.add(row, top = 0)
         body.add(label(TEMPLATES[i].name, 18f, INK, true).apply { gravity = Gravity.CENTER })
+        val moving = store.needsLive(preview)
         val image = thumbnail(preview, 250)
-        body.add(image, image.layoutParams.width, image.layoutParams.height)
-        body.add(button("Đặt làm hình nền khóa", true) { apply() })
+        val size = image.layoutParams
+        body.add(if (moving) animated(preview) else image, size.width, size.height)
+        body.add(button(if (moving) "Đặt làm hình nền động" else "Đặt làm hình nền khóa", true) { apply() })
         body.add(button("Tùy biến") { store.template = preview; show("edit") })
     }
 
     private fun edit(body: LinearLayout) {
         body.add(label("Tùy biến", 24f, INK, true))
+        body.add(button("Sắp xếp lịch, đồng hồ, thời tiết") { show("layout") })
         val image = thumbnail(store.template, 160)
         body.add(image, image.layoutParams.width, image.layoutParams.height)
         body.add(button("Chọn ảnh nền từ máy") {
@@ -256,6 +308,136 @@ class MainActivity : Activity() {
         body.add(colors)
         slider(body, "Cỡ chữ", "textScale", 100, 80, 130)
         slider(body, "Độ tối ảnh nền", "dim", 30, 0, 80)
+    }
+
+    private fun html(body: LinearLayout) {
+        body.add(label("HTML động", 24f, INK, true))
+        val own = Html.file(this).exists()
+        body.add(label(if (own) "Đang dùng file HTML của bạn." else "Đang dùng trang mẫu có sẵn.", 15f, INK, true))
+        body.add(label("Chọn một file .html chứa sẵn cả CSS và JavaScript, dưới 2 MB. Trang không được tải gì từ mạng. " +
+            "Muốn hiện lịch, hãy nghe sự kiện 'lich' rồi đọc window.lich (ngay, thang, ngayAm, thangAm, canChiNgay, ghiChu).", 13f, GREY))
+        body.add(button("Chọn file HTML") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/html"), PICK_HTML)
+        })
+        if (own) body.add(button("Dùng lại trang mẫu") { Html.file(this).delete(); show("html") })
+        body.add(button("Đặt làm hình nền động", true) { startLive(HtmlWallpaper::class.java) })
+    }
+
+    /** Màn hình xem trước cho phép chạm và kéo từng khối. */
+    private inner class Editor(private val onPick: (String) -> Unit) : View(this@MainActivity) {
+        private var options = store.options(now(), true)
+        private var renderer: Renderer? = null
+        private var designHeight = 844f
+        private var dragging: Widget? = null
+        private var dx = 0f
+        private var dy = 0f
+
+        override fun onDraw(canvas: Canvas) {
+            val scale = width / 390f
+            canvas.scale(scale, scale)
+            designHeight = height / scale
+            renderer = Renderer(canvas, designHeight, options, Calendar.getInstance()).also { it.draw(store.template) }
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            val scale = width / 390f
+            val x = e.x / scale
+            val y = e.y / scale
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    // Khối vẽ sau nằm trên nên được chọn trước.
+                    val hit = renderer?.bounds?.entries?.toList()?.lastOrNull { it.value.contains(x, y) } ?: return false
+                    val widget = options.widgets.first { it.id == hit.key }
+                    dragging = widget
+                    dx = x - widget.x
+                    dy = y - widget.y * designHeight
+                    parent.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val old = dragging ?: return false
+                    var nx = (x - dx).coerceIn(40f, 350f)
+                    if (kotlin.math.abs(nx - 195f) < 8f) nx = 195f // hút vào giữa
+                    val moved = old.copy(x = nx, y = ((y - dy) / designHeight).coerceIn(0.02f, 0.9f))
+                    dragging = moved
+                    options = options.copy(widgets = options.widgets.map { if (it.id == moved.id) moved else it })
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging?.let { store.save(it); onPick(it.id) }
+                    dragging = null
+                }
+            }
+            return true
+        }
+    }
+
+    private var selected = "clock"
+
+    private fun layout(body: LinearLayout) {
+        body.add(label("Sắp xếp màn hình", 24f, INK, true), top = 0)
+        body.add(CheckBox(this).apply {
+            text = "Bố cục tự do"; textSize = 15f; setTextColor(INK); minHeight = dp(48)
+            isChecked = store.custom
+            setOnCheckedChangeListener { _, v -> store.custom = v; refresh(); show("layout") }
+        })
+        if (!store.custom) {
+            body.add(label("Bật để tự đặt đồng hồ, lịch, thời tiết và ghi chú vào vị trí bất kỳ. Tranh nền của mẫu vẫn giữ nguyên.", 14f, GREY))
+            return
+        }
+        body.add(label("Chạm giữ một khối rồi kéo. Số giờ mờ phía trên là đồng hồ Samsung, app không tắt được nó.", 13f, GREY), top = 4)
+        val (sw, sh) = Wallpaper.screenSize(this)
+        val width = dp(280)
+        body.add(Editor { if (selected != it) { selected = it; show("layout") } else refresh() }, width, width * sh / sw)
+
+        val chips = LinearLayout(this)
+        WIDGET_NAMES.forEach { (id, name) ->
+            chips.addView(button(name, id == selected) { selected = id; show("layout") },
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
+        }
+        body.add(HorizontalScrollView(this).apply { addView(chips); isHorizontalScrollBarEnabled = false })
+
+        val widget = store.widgets().first { it.id == selected }
+        body.add(CheckBox(this).apply {
+            text = "Hiện ${WIDGET_NAMES[selected]}"; textSize = 15f; setTextColor(INK); minHeight = dp(48)
+            isChecked = widget.on
+            setOnCheckedChangeListener { _, v -> store.save(widget.copy(on = v)); refresh(); show("layout") }
+        })
+        body.add(label("Kích thước", 14f, INK, true))
+        body.add(SeekBar(this).apply {
+            max = 90
+            progress = widget.size - 60
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {}
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar) {
+                    store.save(store.widgets().first { it.id == selected }.copy(size = s.progress + 60)); refresh(); show("layout")
+                }
+            })
+        }, top = 4)
+
+        if (selected == "clock") {
+            val styles = LinearLayout(this)
+            CLOCK_STYLES.forEachIndexed { i, name ->
+                styles.addView(button(name, i == store.number("clockStyle", 0)) { store.setNumber("clockStyle", i); show("layout") }
+                    .apply { textSize = 13f }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            }
+            body.add(styles)
+        }
+        if (selected == "weather") {
+            val input = EditText(this).apply { hint = "Tên thành phố"; setText(WeatherService.city(this@MainActivity)); setSingleLine() }
+            body.add(input)
+            body.add(button("Đổi thành phố và tải lại") {
+                val name = input.text.toString()
+                if (name.isNotBlank()) Thread {
+                    val ok = WeatherService.setCity(applicationContext, name)
+                    runOnUiThread { if (!isDestroyed) { toast(if (ok) "Đã cập nhật thời tiết" else "Không tải được, kiểm tra tên và mạng"); show(screen) } }
+                }.start()
+            })
+            body.add(label("Dữ liệu thời tiết: Open-Meteo.com", 12f, GREY), top = 4)
+        }
+        body.add(button("Về vị trí mặc định") { store.resetWidgets(); refresh(); show("layout") })
+        val live = store.needsLive(store.template)
+        body.add(button(if (live) "Đặt làm hình nền động" else "Đặt làm hình nền khóa", true) { preview = store.template; apply() })
     }
 
     private fun notes(body: LinearLayout) {
@@ -310,9 +492,32 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data ?: return
-        if (requestCode != PICK_PHOTO || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
+        if (requestCode == PICK_HTML) {
+            try {
+                val bytes = contentResolver.openInputStream(uri)!!.use { it.readNBytesCompat(2_000_001) }
+                if (bytes.size > 2_000_000) toast("File lớn hơn 2 MB") else Html.file(this).writeBytes(bytes)
+            } catch (e: Exception) {
+                toast("Không đọc được file")
+            }
+            show("html")
+            return
+        }
+        if (requestCode != PICK_PHOTO) return
         try { store.savePhoto(uri) } catch (e: Exception) { toast("Không đọc được ảnh") }
         refresh()
         show("edit")
     }
+}
+
+/** InputStream.readNBytes chỉ có từ Android 13, nên tự đọc có giới hạn. */
+private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (out.size() < limit) {
+        val n = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
 }
