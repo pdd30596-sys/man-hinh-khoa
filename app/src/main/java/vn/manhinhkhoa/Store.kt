@@ -11,6 +11,10 @@ import android.provider.CalendarContract
 import java.io.File
 import java.util.Calendar
 
+const val LOCK = 1
+const val HOME = 2
+const val BOTH = 3
+
 class Store(private val ctx: Context) {
     val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
     private val photoFile = File(ctx.filesDir, "photo")
@@ -38,6 +42,11 @@ class Store(private val ctx: Context) {
     fun setFlag(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
     fun number(key: String, default: Int) = prefs.getInt(key, default)
     fun setNumber(key: String, v: Int) = prefs.edit().putInt(key, v).apply()
+
+    /** Nơi đặt hình nền tĩnh: LOCK, HOME hoặc BOTH. */
+    var target: Int
+        get() = number("target", LOCK)
+        set(v) = setNumber("target", v)
 
     var custom: Boolean
         get() = flag("custom", false)

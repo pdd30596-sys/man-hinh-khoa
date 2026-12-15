@@ -2,6 +2,7 @@ package vn.manhinhkhoa
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -119,12 +120,17 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
-    private fun thumbnail(id: String, widthDp: Int, clock: Boolean = true): ImageView {
+    private var cached: Options? = null
+
+    private fun thumbnail(id: String, widthDp: Int, clock: Boolean = true, photo: Boolean = true): ImageView {
+        val base = cached ?: store.options().also { cached = it }
+        var options = if (clock) base.copy(previewClock = now(), liveClock = true) else base
+        if (!photo) options = options.copy(photo = null)
         val (sw, sh) = Wallpaper.screenSize(this)
         val w = dp(widthDp)
         val h = w * sh / sw
         return ImageView(this).apply {
-            setImageBitmap(Wallpaper.render(id, w, h, store.options(if (clock) now() else null)))
+            setImageBitmap(Wallpaper.render(id, w, h, options))
             background = round(Color.BLACK, widthDp / 10)
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(w, h)
@@ -154,22 +160,35 @@ class MainActivity : Activity() {
         }, top = 4)
     }
 
+    private fun chooseTarget(title: String, choices: List<Pair<String, Int>>, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(this).setTitle(title)
+            .setItems(choices.map { it.first }.toTypedArray()) { _, i -> onPick(choices[i].second) }
+            .setNegativeButton("Hủy", null).show()
+    }
+
     private fun apply() {
-        store.template = preview
         if (store.needsLive(preview)) {
+            store.template = preview
             startLive(CanvasWallpaper::class.java)
             return
         }
-        toast(if (Wallpaper.apply(this)) "Đã đặt làm hình nền khóa" else "Không đặt được hình nền")
-        show(screen)
+        chooseTarget("Đặt hình nền cho", listOf("Màn hình khóa" to LOCK, "Màn hình chính" to HOME, "Cả hai màn hình" to BOTH)) { target ->
+            store.template = preview
+            store.target = target
+            toast(if (Wallpaper.apply(this)) "Đã đặt hình nền" else "Không đặt được hình nền")
+            show(screen)
+        }
     }
 
     private fun startLive(service: Class<*>) {
-        try {
-            Wallpaper.startLive(this, service)
-            toast("Chọn \"Màn hình chính và màn hình khóa\" nếu máy hỏi")
-        } catch (e: Exception) {
-            toast("Máy không mở được màn hình hình nền động")
+        // Android không cho đặt hình nền động chỉ riêng màn hình khóa.
+        chooseTarget("Đặt hình nền động cho", listOf("Chỉ màn hình chính" to HOME, "Màn hình chính và khóa" to BOTH)) { target ->
+            try {
+                Wallpaper.startLive(this, service, target == BOTH)
+                toast(if (target == BOTH) "Ở màn hình tiếp theo, chọn cả hai màn hình" else "Ở màn hình tiếp theo, chọn màn hình chính")
+            } catch (e: Exception) {
+                toast("Máy không mở được màn hình hình nền động")
+            }
         }
     }
 
@@ -192,6 +211,7 @@ class MainActivity : Activity() {
     private fun show(name: String) {
         val keep = if (name == screen) scroller?.scrollY ?: 0 else 0
         screen = name
+        cached = null
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(16), dp(20), dp(24)) }
         when (name) {
             "home" -> home(body)
@@ -225,18 +245,71 @@ class MainActivity : Activity() {
         val c = Calendar.getInstance()
         val d = c.get(Calendar.DAY_OF_MONTH)
         val m = c.get(Calendar.MONTH) + 1
-        val y = c.get(Calendar.YEAR)
-        val l = Lunar.of(d, m, y)
-        body.add(label("Màn Hình Khóa", 24f, INK, true))
-        body.add(label("Ngày $d/$m · Âm lịch ${l.day}/${l.month} · Ngày ${Lunar.canChiDay(d, m, y)}", 14f, GREY), top = 4)
-        val current = thumbnail(store.template, 200)
-        body.add(current, current.layoutParams.width, current.layoutParams.height)
-        val name = TEMPLATES.firstOrNull { it.id == store.template }?.name ?: ""
-        body.add(label((if (store.applied) "Đang dùng: " else "Đang chọn: ") + name, 14f, INK, true).apply { gravity = Gravity.CENTER })
-        body.add(button("Đặt làm hình nền khóa", true) { preview = store.template; apply() })
-        body.add(button("Tùy biến") { show("edit") })
-        body.add(button("Sắp xếp lịch, đồng hồ, thời tiết") { show("layout") })
-        body.add(button("Đổi mẫu khác") { show("templates") })
+        val l = Lunar.of(d, m, c.get(Calendar.YEAR))
+        body.add(label("Màn Hình Khóa", 26f, INK, true), top = 0)
+        body.add(label("Ngày $d/$m · Âm lịch ${l.day}/${l.month}", 13f, GREY), top = 2)
+
+        // Thẻ lớn: mẫu đang chọn và nút áp dụng.
+        val current = TEMPLATES.firstOrNull { it.id == store.template } ?: TEMPLATES.first()
+        val hero = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF1B2350.toInt(), 0xFF5B3A8E.toInt()))
+                .apply { cornerRadius = dp(28).toFloat() }
+        }
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(label(if (store.applied) "ĐANG DÙNG" else "ĐANG CHỌN", 12f, 0xFFC3CBF5.toInt()))
+        info.addView(label(current.name, 22f, Color.WHITE, true))
+        info.addView(button("Áp dụng") { preview = current.id; apply() },
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        hero.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        hero.addView(thumbnail(current.id, 104).apply {
+            rotation = 4f
+            setOnClickListener { preview = current.id; show("detail") }
+            contentDescription = current.name
+        })
+        body.add(hero, top = 14)
+
+        val quick = LinearLayout(this)
+        listOf(
+            listOf("✎", "Tùy biến", "edit"), listOf("▦", "Sắp xếp", "layout"),
+            listOf("</>", "HTML động", "html"), listOf("☑", "Ghi chú", "notes")
+        ).forEachIndexed { i, (icon, title, target) ->
+            val tints = intArrayOf(0xFFE4E9FF.toInt(), 0xFFFFE9D6.toInt(), 0xFFDFF5EA.toInt(), 0xFFFFF3C4.toInt())
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setOnClickListener { show(target) }
+                contentDescription = title
+            }
+            item.addView(label(icon, 20f).apply { gravity = Gravity.CENTER; background = round(tints[i], 20) },
+                LinearLayout.LayoutParams(dp(56), dp(56)))
+            item.addView(label(title, 12f).apply { gravity = Gravity.CENTER })
+            quick.addView(item, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        body.add(quick, top = 18)
+
+        for (name in listOf("Động", "Thiên nhiên", "Vũ trụ", "Bong bóng 3D", "Hiện đại", "Lịch", "Tết")) {
+            val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            head.addView(label(name, 17f, INK, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            head.addView(label("Xem tất cả", 13f, BLUE).apply {
+                setPadding(dp(8), dp(12), 0, dp(12))
+                setOnClickListener { category = CATEGORIES.indexOf(name); show("templates") }
+            })
+            body.add(head, top = 10)
+            val row = LinearLayout(this)
+            TEMPLATES.filter { it.cat == name }.forEach { t ->
+                val item = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setOnClickListener { preview = t.id; show("detail") }
+                    contentDescription = t.name
+                }
+                item.addView(thumbnail(t.id, 108, photo = false))
+                item.addView(label(t.name, 12f).apply { maxLines = 1 }, LinearLayout.LayoutParams(dp(108), WRAP_CONTENT))
+                row.addView(item, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(10) })
+            }
+            body.add(HorizontalScrollView(this).apply { addView(row); isHorizontalScrollBarEnabled = false }, top = 0)
+        }
     }
 
     private fun templates(body: LinearLayout) {
@@ -254,7 +327,7 @@ class MainActivity : Activity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                val image = thumbnail(t.id, cell - 10)
+                val image = thumbnail(t.id, cell - 10, photo = false)
                 addView(image)
                 addView(label(t.name, 12f).apply { gravity = Gravity.CENTER; maxLines = 1 }, LinearLayout.LayoutParams(dp(cell - 8), WRAP_CONTENT))
                 setOnClickListener { preview = t.id; show("detail") }
@@ -279,7 +352,7 @@ class MainActivity : Activity() {
         val image = thumbnail(preview, 250)
         val size = image.layoutParams
         body.add(if (moving) animated(preview) else image, size.width, size.height)
-        body.add(button(if (moving) "Đặt làm hình nền động" else "Đặt làm hình nền khóa", true) { apply() })
+        body.add(button(if (moving) "Đặt làm hình nền động" else "Đặt làm hình nền", true) { apply() })
         body.add(button("Tùy biến") { store.template = preview; show("edit") })
     }
 
@@ -437,7 +510,7 @@ class MainActivity : Activity() {
         }
         body.add(button("Về vị trí mặc định") { store.resetWidgets(); refresh(); show("layout") })
         val live = store.needsLive(store.template)
-        body.add(button(if (live) "Đặt làm hình nền động" else "Đặt làm hình nền khóa", true) { preview = store.template; apply() })
+        body.add(button(if (live) "Đặt làm hình nền động" else "Đặt làm hình nền", true) { preview = store.template; apply() })
     }
 
     private fun notes(body: LinearLayout) {
@@ -470,7 +543,7 @@ class MainActivity : Activity() {
         body.add(label("Hình nền", 14f, INK, true))
         check(body, "Tự cập nhật mỗi ngày", "auto", true) { Wallpaper.schedule(this) }
         check(body, "Đổi mẫu mỗi ngày", "rotate", false)
-        check(body, "Đặt cả cho màn hình chính", "alsoHome", false)
+        check(body, "Màn hình chính chỉ dùng tranh nền (không chữ)", "homeClean", true)
         body.add(label("Lịch và nhắc việc", 14f, INK, true))
         check(body, "Hiện ngày lễ, rằm, mùng 1", "holidays", true)
         check(body, "Hiện sự kiện hôm nay từ lịch điện thoại", "calendar", false) { on ->

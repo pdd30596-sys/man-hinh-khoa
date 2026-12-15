@@ -36,8 +36,16 @@ object Wallpaper {
         return try {
             val (w, h) = screenSize(ctx)
             val bitmap = render(store.template, w.coerceAtMost(1440), (h * w.coerceAtMost(1440).toFloat() / w).roundToInt(), store.options())
-            val which = WallpaperManager.FLAG_LOCK or (if (store.flag("alsoHome", false)) WallpaperManager.FLAG_SYSTEM else 0)
-            WallpaperManager.getInstance(ctx).setBitmap(bitmap, null, true, which)
+            val manager = WallpaperManager.getInstance(ctx)
+            val target = store.target
+            // Đặt màn hình chính trước để màn hình khóa đang có không bị ghi đè.
+            if (target and HOME != 0) {
+                // Màn hình chính có nhiều biểu tượng, nên mặc định chỉ dùng tranh nền.
+                val home = if (!store.flag("homeClean", true)) bitmap else render(store.template, bitmap.width, bitmap.height,
+                    store.options().copy(custom = true, widgets = emptyList()))
+                manager.setBitmap(home, null, true, WallpaperManager.FLAG_SYSTEM)
+            }
+            if (target and LOCK != 0) manager.setBitmap(bitmap, null, true, WallpaperManager.FLAG_LOCK)
             store.applied = true
             schedule(ctx)
             true
@@ -47,9 +55,9 @@ object Wallpaper {
     }
 
     /** Mở màn hình hệ thống để người dùng xác nhận hình nền động. */
-    fun startLive(activity: Activity, service: Class<*>) {
+    fun startLive(activity: Activity, service: Class<*>, clearLock: Boolean) {
         // Gỡ ảnh khóa riêng để hình nền động hiện được ở màn hình khóa.
-        try { WallpaperManager.getInstance(activity).clear(WallpaperManager.FLAG_LOCK) } catch (e: Exception) {}
+        if (clearLock) try { WallpaperManager.getInstance(activity).clear(WallpaperManager.FLAG_LOCK) } catch (e: Exception) {}
         Store(activity).applied = false
         activity.startActivity(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
             .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(activity, service)))
